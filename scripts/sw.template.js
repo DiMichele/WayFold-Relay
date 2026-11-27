@@ -44,10 +44,28 @@ async function networkFirstHtml(request) {
   }
 }
 
+let uvProxy = null;
+function ultraviolet() {
+  if (!uvProxy) {
+    importScripts("/browse/uv/uv.bundle.js");
+    importScripts("/browse/uv/uv.config.js");
+    importScripts("/browse/uv/uv.sw.js");
+    uvProxy = new UVServiceWorker();
+  }
+  return uvProxy;
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (request.method !== "GET") return;
   const url = new URL(request.url);
+  // The browse frame is created by a page this worker already controls, so Chrome
+  // delivers that navigation here. Leaving it to the network makes nginx answer 404
+  // and the frame stays blank.
+  if (url.origin === self.location.origin && url.pathname.startsWith("/browse/uv/service/")) {
+    event.respondWith(ultraviolet().fetch(event));
+    return;
+  }
+  if (request.method !== "GET") return;
   if (url.origin !== self.location.origin) return;
 
   const acceptsHtml = request.mode === "navigate" || request.headers.get("accept")?.includes("text/html");
@@ -57,6 +75,19 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (PRECACHE_SET.has(url.pathname)) {
-    event.respondWith(caches.open(CACHE_NAME).then(async (cache) => (await cache.match(request)) || fetch(request)));
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        // Refresh in the background while online, so a device that later goes
+        // offline does not keep serving an outdated copy forever.
+        const fresh = fetch(request)
+          .then((response) => {
+            if (response.ok) cache.put(request, response.clone());
+            return response;
+          })
+          .catch(() => cached);
+        return cached || fresh;
+      }),
+    );
   }
 });

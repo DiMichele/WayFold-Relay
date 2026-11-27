@@ -23,8 +23,15 @@ Il dev server è **solo HTTPS** perché `getUserMedia` su telefono richiede un c
 npm run typecheck
 npm test
 npm run build          # output in dist/
+npm run build:portable      # WayFold Transfer.html (doppio clic, senza script)
 npm run build:offline-zip   # WayFold-Relay-offline.zip (Windows, include Node portatile)
 ```
+
+## Pen drive (un solo file)
+
+`npm run build:portable` crea `WayFold-Transfer-Portable/WayFold Transfer.html`. Si apre con un doppio clic nel browser: niente script, niente server.
+
+Invio del QR in qualsiasi browser. La ricezione con fotocamera, da file locale, funziona in Firefox; Chrome ed Edge la bloccano. Dettagli in `portable/LEGGIMI.txt`.
 
 ## Pacchetto offline (senza internet)
 

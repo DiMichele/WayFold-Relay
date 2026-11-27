@@ -51,8 +51,8 @@ async function extractNodeZip(zipPath, destDir) {
 }
 
 function main() {
-  console.log("Build app…");
-  execSync("npm run build", { cwd: root, stdio: "inherit" });
+  console.log("Build app (uscita locale: certificati intranet accettati)…");
+  execSync("npm run build:offline", { cwd: root, stdio: "inherit" });
 
   console.log("Certificati HTTPS…");
   execSync("node offline/gen-cert.mjs", { cwd: root, stdio: "inherit", env: { ...process.env, NODE_PATH: path.join(root, "node_modules") } });
@@ -67,6 +67,11 @@ function main() {
   fs.mkdirSync(offlinePkg, { recursive: true });
   fs.mkdirSync(path.join(offlinePkg, "scripts"), { recursive: true });
   fs.copyFileSync(path.join(root, "offline", "serve.mjs"), path.join(offlinePkg, "serve.mjs"));
+  console.log("Uscita Rete (wisp-js)…");
+  for (const name of ["package.json", "package-lock.json"]) {
+    fs.copyFileSync(path.join(root, "server", "wisp", name), path.join(offlinePkg, name));
+  }
+  execSync("npm ci --omit=dev --no-audit --no-fund", { cwd: offlinePkg, stdio: "inherit" });
   fs.copyFileSync(path.join(root, "offline", "scripts", "start.ps1"), path.join(offlinePkg, "scripts", "start.ps1"));
   copyDir(path.join(root, "offline", "certs"), path.join(offlinePkg, "certs"));
   fs.copyFileSync(path.join(root, "offline", "LEGGIMI.txt"), path.join(pkg, "LEGGIMI.txt"));

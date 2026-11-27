@@ -1,7 +1,7 @@
 WayFold Relay — pacchetto offline
 =================================
 
-Questo zip contiene l'app Relay completa e un server HTTPS locale.
+Questo zip contiene l'app Relay completa e un server locale.
 Non serve internet né installare la PWA.
 
 REQUISITI
@@ -14,13 +14,13 @@ AVVIO (sul PC senza connessione)
 --------------------------------
 1. Copia l'intera cartella dal USB sul disco (es. C:\WayFold-Relay-offline\)
 2. Doppio clic su  Avvia-Relay.bat
-3. Nella finestra nera compaiono gli indirizzi https:// da usare
+3. Si apre il browser su http://localhost:8080/ ; nella finestra nera
+   compaiono anche gli indirizzi per il telefono
 
 MITTENTE (schermo con QR)
 -------------------------
 Sul PC apri nel browser:
-  https://localhost:8443/send/
-Accetta l'avviso sul certificato (una volta).
+  http://localhost:8080/send/
 Scegli il file, massima luminosità schermo.
 
 RICEVENTE (fotocamera)
@@ -30,12 +30,39 @@ Sul telefono, stessa rete del PC, apri l'indirizzo indicato dal server, es.:
 Accetta certificato + consenti fotocamera.
 Inquadra il QR sullo schermo del PC.
 
+RETE: ESTENDERE LA RETE DI QUESTO PC A UN ALTRO DISPOSITIVO
+------------------------------------------------------------
+L'altro dispositivo naviga attraverso la rete di questo PC (anche una rete
+chiusa senza internet: siti interni, indirizzi privati, nomi della intranet),
+scambiando solo QR tra gli schermi e le fotocamere.
+
+PC che condivide (quello collegato alla rete):
+  1. Avvia-Relay.bat, poi apri  http://localhost:8080/#net
+  2. Scegli "Condividi" e premi Avvia
+
+Dispositivo che naviga (senza rete):
+  • con questo stesso pacchetto: Avvia-Relay.bat e apri http://localhost:8080/#net
+    Serve questa via per i siti https interni con certificato aziendale o
+    autofirmato: quel controllo è attivo solo sull'uscita locale.
+  • oppure con WayFold aperto almeno una volta da transfer.wayfold.xyz
+    quando era online (resta disponibile offline). Così si aprono i siti
+    https pubblici e i siti interni in http; i certificati non pubblici no.
+  1. Scegli "Collegati", premi Avvia, poi "Apri navigazione" e sposta quella
+     finestra su un altro monitor: la pagina Rete deve restare visibile
+  2. Metti gli schermi davanti alle fotocamere, confronta il codice e
+     premi "Autorizza" sul PC che condivide
+
+Solo il browser di questo PC può usare l'uscita: gli altri dispositivi
+della rete locale non la vedono.
+
 NOTA SUL CERTIFICATO
 --------------------
-Il certificato è autofirmato (solo uso locale). È normale che il browser avvisi:
+Il certificato della porta 8443 è autofirmato (solo uso locale). È normale
+che il browser avvisi:
   • Windows: "Connessione non privata" → Avanzate → Procedi
   • Android Chrome: Avanzate → Procedi su …
   • iPhone Safari: Mostra dettagli → visita questo sito web
+Gli indirizzi http://localhost:8080 non hanno avvisi.
 
 FERMARE IL SERVER
 -----------------
@@ -45,7 +72,7 @@ STRUTTURA
 ---------
   dist/           App web (già compilata)
   node/           Node.js portatile (non serve installazione)
-  offline/        Server e certificati
+  offline/        Server, uscita Rete e certificati
   Avvia-Relay.bat Avvio rapido
 
-Il trasferimento del file avviene solo via luce (QR); internet non è usato.
+Il trasferimento dei file avviene solo via luce (QR); internet non è usato.

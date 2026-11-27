@@ -5,6 +5,7 @@ import {
   MAX_ORIGINAL_FILE_LEN,
   MAX_WIRE_PAYLOAD_LEN,
 } from "./limits.ts";
+import { sha256Bytes } from "./sha256.ts";
 
 const MAGIC = new Uint8Array([0x44, 0x43, 0x4d, 0x4e]); // DCMN
 const ENVELOPE_VERSION = 1;
@@ -13,6 +14,43 @@ const KNOWN_FLAGS = FLAG_GZIP;
 const SHA256_LEN = 32;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
+
+/** Media types gzip cannot shrink. Trying anyway costs a full extra copy of the file. */
+const PRECOMPRESSED_TYPES = new Set([
+  "application/gzip",
+  "application/java-archive",
+  "application/vnd.rar",
+  "application/x-7z-compressed",
+  "application/x-brotli",
+  "application/x-bzip",
+  "application/x-bzip2",
+  "application/x-gzip",
+  "application/x-lzma",
+  "application/x-rar-compressed",
+  "application/x-xz",
+  "application/x-zip-compressed",
+  "application/zip",
+  "application/zstd",
+]);
+
+const COMPRESSIBLE_IMAGES = /^image\/(bmp|x-ms-bmp|svg\+xml|tiff|x-icon|vnd\.microsoft\.icon)$/;
+const COMPRESSIBLE_AUDIO = /^audio\/(wav|x-wav|wave|vnd\.wave|aiff|x-aiff|basic|l16)$/;
+
+export function isPrecompressedType(type: string): boolean {
+  const media = type.split(";")[0]!.trim().toLowerCase();
+  if (media.startsWith("video/")) return true;
+  if (media.startsWith("image/")) return !COMPRESSIBLE_IMAGES.test(media);
+  if (media.startsWith("audio/")) return !COMPRESSIBLE_AUDIO.test(media);
+  if (media.startsWith("application/vnd.openxmlformats-officedocument.")) return true;
+  if (media.startsWith("application/vnd.oasis.opendocument.")) return true;
+  if (media.endsWith("+zip")) return true;
+  return PRECOMPRESSED_TYPES.has(media);
+}
+
+/** Gzip is worth attempting only when the file is large enough and not already compressed. */
+export function shouldTryGzip(mime: string, length: number): boolean {
+  return length >= 768 && !isPrecompressedType(mime);
+}
 
 export const PREVIEW_MIME_TYPES = new Set([
   "image/png",
@@ -56,9 +94,41 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return different === 0;
 }
 
+const MIME_BY_EXT: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  heic: "image/heic",
+  heif: "image/heif",
+  pdf: "application/pdf",
+  zip: "application/zip",
+  txt: "text/plain",
+  json: "application/json",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+};
+
+/** iOS photo picks often have an empty `file.type`. Guessing keeps JPEG out of gzip. */
+export function fileMime(name: string, type: string): string {
+  const declared = type.trim();
+  if (declared) return declared;
+  const ext = name.split(/[\\/]/).pop()?.split(".").pop()?.toLowerCase() ?? "";
+  return MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
 async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  const stable = Uint8Array.from(bytes);
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", stable));
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    try {
+      // Copy: subtle.digest detaches its input on some engines.
+      return new Uint8Array(await subtle.digest("SHA-256", Uint8Array.from(bytes)));
+    } catch {
+      // file:// on iOS has no working Web Crypto.
+    }
+  }
+  return sha256Bytes(bytes);
 }
 
 async function collectStreamLimited(
@@ -151,7 +221,7 @@ export async function packEnvelope(
 
   const nameBytes = textEncoder.encode(filename);
   const mimeBytes = textEncoder.encode(mime);
-  const compressed = await gzipIfSmaller(original);
+  const compressed = shouldTryGzip(mime, original.length) ? await gzipIfSmaller(original) : null;
   const wireFile = compressed ?? original;
   const flags = compressed ? FLAG_GZIP : 0;
   const totalLen = ENVELOPE_FIXED_LEN + nameBytes.length + mimeBytes.length + wireFile.length;
@@ -182,6 +252,15 @@ export async function packEnvelope(
     originalLen: original.length,
     wireFileLen: wireFile.length,
   };
+}
+
+/** SHA-256 of the original file as declared in the header; only trust it after parseEnvelope succeeds. */
+export function envelopeDigest(bytes: Uint8Array): Uint8Array | null {
+  if (bytes.length < ENVELOPE_FIXED_LEN) return null;
+  for (let i = 0; i < MAGIC.length; i++) {
+    if (bytes[i] !== MAGIC[i]) return null;
+  }
+  return bytes.slice(18, 18 + SHA256_LEN);
 }
 
 export async function parseEnvelope(bytes: Uint8Array): Promise<ParsedEnvelope | null> {

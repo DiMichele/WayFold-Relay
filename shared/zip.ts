@@ -1,3 +1,5 @@
+import { readBlobBytes } from "./read-blob.ts";
+
 /** Minimal ZIP (store / no compression) for bundling multiple files into one payload. */
 
 const encoder = new TextEncoder();
@@ -54,7 +56,7 @@ export async function zipFiles(files: File[]): Promise<File> {
     const file = files[i]!;
     const name = safeEntryName(file.name, i);
     const nameBytes = encoder.encode(name);
-    const data = new Uint8Array(await file.arrayBuffer());
+    const data = await readBlobBytes(file);
     const crc = crc32(data);
     const local = concat([
       u32(0x04034b50),

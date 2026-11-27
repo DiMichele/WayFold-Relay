@@ -16,6 +16,11 @@ export default defineConfig({
         index: resolve(__dirname, "index.html"),
         send: resolve(__dirname, "send/index.html"),
         receive: resolve(__dirname, "receive/index.html"),
+        modem: resolve(__dirname, "modem/index.html"),
+        browse: resolve(__dirname, "browse/index.html"),
+      },
+      output: {
+        manualChunks: (id) => (/[\\/]@mercuryworkshop[\\/]/.test(id) ? "proxy-transport" : undefined),
       },
     },
   },

@@ -205,11 +205,17 @@ function applyUpdate(registration: ServiceWorkerRegistration): void {
 function scheduleSilentUpdate(registration: ServiceWorkerRegistration): void {
   if (silentUpdateScheduled || !hasPendingUpdate(registration)) return;
   silentUpdateScheduled = true;
-  // Solo quando il tab non è visibile: evita refresh autonomi che spezzano
-  // beforeinstallprompt / installazione PWA su mobile.
+  const busy = () => !!document.querySelector(".xfer-progress:not([hidden]), #camera-panel:not([hidden]), #net-stop:not([hidden])");
+  // A desktop page that is not mid-transfer takes the new worker immediately.
+  // On a phone the reload waits until the tab is hidden, so it does not cancel
+  // the install prompt.
+  if (!isMobileInstallTarget() && !busy()) {
+    applyUpdate(registration);
+    return;
+  }
   const run = () => {
     if (document.visibilityState !== "hidden") return;
-    if (document.querySelector(".xfer-progress:not([hidden]), #camera-panel:not([hidden])")) return;
+    if (busy()) return;
     applyUpdate(registration);
   };
   if (document.visibilityState === "hidden") {
@@ -220,6 +226,7 @@ function scheduleSilentUpdate(registration: ServiceWorkerRegistration): void {
 }
 
 async function initServiceWorker(): Promise<void> {
+  if (location.protocol === "file:") return;
   if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
   const hadController = !!navigator.serviceWorker.controller;
 
@@ -242,7 +249,10 @@ async function initServiceWorker(): Promise<void> {
     });
   } catch (error) {
     console.error("Service worker registration failed", error);
+    return;
   }
+  // A device without internet can only browse if the proxy worker was installed while online.
+  navigator.serviceWorker.register("/browse/uv/sw.js", { scope: "/browse/uv/service/" }).catch(() => {});
 }
 
 /** @deprecated use initPwa — kept name for existing imports */

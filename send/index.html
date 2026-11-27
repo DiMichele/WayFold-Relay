@@ -72,8 +72,9 @@
       </a>
 
       <nav class="mode-nav" id="mode-nav" aria-label="Mode">
-        <button type="button" class="mode-btn is-active" data-mode-btn="send" data-i18n="nav.send">Send</button>
-        <button type="button" class="mode-btn" data-mode-btn="receive" data-i18n="nav.receive">Receive</button>
+        <button type="button" class="mode-btn is-active" data-mode-btn="send" data-mode-family="files" data-i18n="nav.files">File transfer</button>
+        <button type="button" class="mode-btn" data-mode-btn="diode" data-i18n="nav.diode">One-way link</button>
+        <button type="button" class="mode-btn" data-mode-btn="net" data-i18n="nav.net">Two-way link</button>
       </nav>
 
       <div class="tb-actions">
@@ -143,30 +144,53 @@
         </div>
 
         <div class="choice-list">
-          <a class="choice choice--send" href="../send/" data-mode-link="send">
+          <div class="choice choice--send choice--files">
             <span class="choice-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0 4 4m-4-4-4 4"/><path d="M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+              <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="M9 15l3-3 3 3"/></svg>
             </span>
             <span class="choice-body">
-              <span class="choice-kicker" data-i18n="nav.send">Send</span>
-              <span class="choice-hint" data-i18n="home.sendHint"></span>
-              <span class="choice-step" data-i18n="home.stepSend">On this device</span>
+              <span class="choice-kicker" data-i18n="nav.files">File transfer</span>
+              <span class="choice-hint" data-i18n="home.filesHint"></span>
+              <span class="choice-actions">
+                <a class="choice-action" href="../send/" data-mode-link="send">
+                  <strong data-i18n="nav.send">Send</strong>
+                  <span data-i18n="home.stepSend">On this device</span>
+                </a>
+                <a class="choice-action" href="../receive/" data-mode-link="receive">
+                  <strong data-i18n="nav.receive">Receive</strong>
+                  <span data-i18n="home.stepRecv">On the other device</span>
+                </a>
+              </span>
+            </span>
+          </div>
+          <a class="choice choice--diode" href="../#diode" data-mode-link="diode">
+            <span class="choice-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 12h12m0 0-4-4m4 4-4 4"/><path d="M20 5v14"/></svg>
+            </span>
+            <span class="choice-body">
+              <span class="choice-kicker" data-i18n="nav.diode">Diode</span>
+              <span class="choice-hint" data-i18n="home.diodeHint"></span>
+              <span class="choice-step" data-i18n="home.stepDiode">Experimental · one way</span>
             </span>
           </a>
-          <a class="choice choice--receive" href="../receive/" data-mode-link="receive">
+          <a class="choice choice--net" href="../#net" data-mode-link="net">
             <span class="choice-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <svg viewBox="0 0 24 24"><path d="M4 9h13m0 0-3-3m3 3-3 3"/><path d="M20 15H7m0 0 3-3m-3 3 3 3"/></svg>
             </span>
             <span class="choice-body">
-              <span class="choice-kicker" data-i18n="nav.receive">Receive</span>
-              <span class="choice-hint" data-i18n="home.receiveHint"></span>
-              <span class="choice-step" data-i18n="home.stepRecv">On the other device</span>
+              <span class="choice-kicker" data-i18n="nav.net">Network</span>
+              <span class="choice-hint" data-i18n="home.netHint"></span>
+              <span class="choice-step" data-i18n="home.stepNet">Experimental · two ways</span>
             </span>
           </a>
         </div>
       </section>
 
       <section id="view-send" class="view">
+        <div class="dir-switch" role="tablist" data-i18n-aria="nav.files">
+          <button type="button" class="dir-switch-btn" data-mode-btn="send" data-i18n="nav.send">Send</button>
+          <button type="button" class="dir-switch-btn" data-mode-btn="receive" data-i18n="nav.receive">Receive</button>
+        </div>
         <div class="card workspace">
           <div class="drop-zone" id="drop-zone">
             <input id="cfg-payload" type="file" class="sr-only" multiple />
@@ -184,6 +208,26 @@
             </div>
           </div>
           <div class="banner banner--error" id="send-error" hidden role="alert"></div>
+          <div class="diode-screen-bar">
+            <div class="layout-picker diode-layout">
+              <span class="layout-label" id="layout-label" data-i18n="send.layout">Codes on screen</span>
+              <div class="segmented" role="group" aria-labelledby="layout-label">
+                <button type="button" class="segmented-btn is-on" data-layout-grid="1" aria-pressed="true">1</button>
+                <button type="button" class="segmented-btn" data-layout-grid="2" aria-pressed="false">2</button>
+                <button type="button" class="segmented-btn" data-layout-grid="4" aria-pressed="false">4</button>
+              </div>
+            </div>
+            <label class="diode-screen-group">
+              <span class="layout-label" data-i18n="diode.tx.fps" data-i18n-title="diode.tx.fpsTip">Speed</span>
+              <span class="diode-fps">
+                <select id="cfg-fps" data-i18n-aria="diode.tx.fps">
+                  <option>10</option><option>15</option><option>20</option><option selected>24</option><option>30</option><option>60</option>
+                </select>
+                <span class="diode-fps-unit" data-i18n="diode.tx.fpsUnit">fps</span>
+              </span>
+            </label>
+          </div>
+          <p class="layout-hint" data-i18n="send.publicChannel">Any camera pointed at this screen can read the file. The link is not encrypted.</p>
           <div class="stage-wrap">
             <div class="stage" id="qr-stage" hidden aria-hidden="true">
               <canvas id="qr" width="16" height="16"></canvas>
@@ -210,14 +254,18 @@
           </div>
         </div>
         <div class="settings-defaults" hidden aria-hidden="true">
-          <select id="cfg-fps"><option>10</option><option selected>15</option><option>20</option><option>24</option><option>30</option><option>60</option></select>
-          <select id="cfg-bytes"><option>500</option><option>1000</option><option selected>1465</option><option>1850</option><option>2331</option><option>2953</option></select>
-          <select id="cfg-ecc"><option value="L">L</option><option value="M" selected>M</option><option value="Q">Q</option><option value="H">H</option></select>
+          <select id="cfg-bytes"><option>500</option><option>1000</option><option>1465</option><option selected>1850</option><option>2331</option><option>2953</option></select>
+          <select id="cfg-ecc"><option value="L" selected>L</option><option value="M">M</option><option value="Q">Q</option><option value="H">H</option></select>
+          <select id="cfg-grid"><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select>
           <input id="cfg-size" type="range" min="300" max="1200" step="50" value="1000" />
         </div>
       </section>
 
       <section id="view-receive" class="view" hidden>
+        <div class="dir-switch" role="tablist" data-i18n-aria="nav.files">
+          <button type="button" class="dir-switch-btn" data-mode-btn="send" data-i18n="nav.send">Send</button>
+          <button type="button" class="dir-switch-btn" data-mode-btn="receive" data-i18n="nav.receive">Receive</button>
+        </div>
         <div class="card workspace">
           <div class="receive-wait card-inner" id="receive-wait">
             <div class="placeholder-frame" aria-hidden="true">

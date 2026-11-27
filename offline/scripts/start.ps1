@@ -23,5 +23,6 @@ if (-not $node) {
   exit 1
 }
 
-Write-Host "Avvio server HTTPS (porta 8443)..." -ForegroundColor Cyan
+Write-Host "Avvio server locale (http://localhost:8080 e porta 8443)..." -ForegroundColor Cyan
+Start-Job { Start-Sleep -Seconds 2; Start-Process "http://localhost:8080/" } | Out-Null
 & $node $Serve $Dist

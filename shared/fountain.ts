@@ -1,72 +1,13 @@
-// LT (Luby transform) fountain code — the trick that makes a one-way optical
-// channel practical.
+// Systematic fountain carousel for a one-way optical channel.
 //
-// The sender emits an endless stream of frames; frame `seq` is the XOR of a
-// pseudorandom subset of the file's blocks, with both the subset size
-// (degree, drawn from a robust-soliton distribution) and the block indices
-// derived deterministically from `seq`. The receiver rebuilds the file from
-// ANY ~K·1.15 distinct frames, in any order: a dropped frame costs a little
-// time, never correctness. No back-channel, no retransmission, and sender
-// and receiver frame rates don't need to match at all.
-//
-// Determinism warning that cost a debugging session: sender and receiver
-// must build bit-identical degree distributions, but JavaScript's Math.log
-// is implementation-approximated — V8 (sender) and JavaScriptCore (iPhone
-// receiver) may differ by an ulp and silently desynchronize the streams.
-// dlog() below uses only exactly-specified IEEE-754 ops.
+// Each cycle sends the K source blocks in order, then K repair frames (XOR of
+// a deterministic mid-degree subset). A receiver that catches a whole sweep
+// finishes in exactly K frames. Dropped frames cost time, never correctness:
+// later repair frames, and the next cycle, fill the holes. No back-channel.
+// Repair subsets use only integer arithmetic, so V8 and JavaScriptCore stay
+// in lockstep. The header bytes are unchanged.
 
 import { splitmix32 } from "./protocol.ts";
-
-const LN2 = 0.6931471805599453;
-
-/** Deterministic natural log: exact-ops range reduction + atanh series. */
-function dlog(x: number): number {
-  let e = 0;
-  let m = x;
-  while (m >= 1.5) {
-    m /= 2;
-    e++;
-  }
-  while (m < 0.75) {
-    m *= 2;
-    e--;
-  }
-  const z = (m - 1) / (m + 1);
-  const z2 = z * z;
-  let term = z;
-  let sum = 0;
-  for (let n = 1; n <= 21; n += 2) {
-    sum += term / n;
-    term *= z2;
-  }
-  return e * LN2 + 2 * sum;
-}
-
-const SOLITON_C = 0.1;
-const SOLITON_DELTA = 0.5;
-
-/** Robust-soliton degree CDF for k source blocks. */
-function solitonCdf(k: number): Float64Array {
-  const cdf = new Float64Array(k);
-  if (k === 1) {
-    cdf[0] = 1;
-    return cdf;
-  }
-  const R = Math.max(1, SOLITON_C * dlog(k / SOLITON_DELTA) * Math.sqrt(k));
-  const spike = Math.min(k, Math.ceil(k / R));
-  let total = 0;
-  for (let d = 1; d <= k; d++) {
-    const rho = d === 1 ? 1 / k : 1 / (d * (d - 1));
-    let tau = 0;
-    if (d < spike) tau = R / (d * k);
-    else if (d === spike) tau = (R * Math.max(0, dlog(R / SOLITON_DELTA))) / k;
-    total += rho + tau;
-    cdf[d - 1] = total;
-  }
-  for (let i = 0; i < k; i++) cdf[i] = cdf[i]! / total;
-  cdf[k - 1] = 1;
-  return cdf;
-}
 
 function frameSeed(sessionId: number, seq: number): number {
   let h = (Math.imul(sessionId + 1, 0x9e3779b1) ^ (seq + 0x85ebca6b)) | 0;
@@ -74,36 +15,32 @@ function frameSeed(sessionId: number, seq: number): number {
   return (h ^ (h >>> 16)) | 0;
 }
 
-/** The block indices XORed into frame `seq` — identical on both ends. */
-function frameIndices(k: number, cdf: Float64Array, sessionId: number, seq: number): number[] {
+/** Frames per carousel cycle: one systematic sweep, then k repair frames. */
+export function cycleLength(k: number): number {
+  return 2 * Math.max(1, k);
+}
+
+const REPAIR_DEGREE_MIN = 4;
+const REPAIR_DEGREE_MAX = 24;
+
+/** Mid-degree repair. After a sweep, degree-1 frames would only repeat blocks. */
+function repairIndices(k: number, sessionId: number, seq: number): number[] {
   const rnd = splitmix32(frameSeed(sessionId, seq));
-  // inverse-CDF sample the degree
-  const u = rnd() * 2 ** -32;
-  let lo = 0;
-  let hi = k - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (cdf[mid]! >= u) hi = mid;
-    else lo = mid + 1;
-  }
-  const d = Math.min(k, lo + 1);
-  if (d > k >> 3) {
-    // large degree: partial Fisher–Yates over an identity array
-    const scratch = new Uint32Array(k);
-    for (let i = 0; i < k; i++) scratch[i] = i;
-    const out: number[] = new Array<number>(d);
-    for (let i = 0; i < d; i++) {
-      const j = i + (rnd() % (k - i));
-      const t = scratch[i]!;
-      scratch[i] = scratch[j]!;
-      scratch[j] = t;
-      out[i] = scratch[i]!;
-    }
-    return out;
-  }
+  const span = REPAIR_DEGREE_MAX - REPAIR_DEGREE_MIN + 1;
+  const d = Math.min(k, REPAIR_DEGREE_MIN + (rnd() % span));
   const set = new Set<number>();
   while (set.size < d) set.add(rnd() % k);
   return [...set];
+}
+
+/**
+ * Block subset for frame `seq`. The first half of each cycle is block
+ * `seq % cycle` alone; the second half is a repair subset. Repair seeds use
+ * the absolute seq, so the next cycle does not replay the same repairs.
+ */
+export function frameComposition(k: number, sessionId: number, seq: number): number[] {
+  const pos = seq % cycleLength(k);
+  return pos < k ? [pos] : repairIndices(k, sessionId, seq);
 }
 
 function xorInto(dst: Uint32Array, src: Uint32Array): void {
@@ -116,7 +53,6 @@ export class LTEncoder {
   readonly sessionId: number;
   private readonly words: number;
   private readonly blocks: Uint32Array;
-  private readonly cdf: Float64Array;
 
   constructor(
     payload: Uint8Array,
@@ -133,11 +69,10 @@ export class LTEncoder {
       const src = payload.subarray(b * blockLen, Math.min((b + 1) * blockLen, payload.length));
       bytes.set(src, b * this.words * 4);
     }
-    this.cdf = solitonCdf(this.k);
   }
 
   encode(seq: number): Uint8Array {
-    const idx = frameIndices(this.k, this.cdf, this.sessionId, seq);
+    const idx = frameComposition(this.k, this.sessionId, seq);
     const out = new Uint32Array(this.words);
     for (const b of idx) {
       const off = b * this.words;
@@ -158,7 +93,6 @@ export class LTDecoder {
   readonly sessionId: number;
   readonly totalLen: number;
   private readonly words: number;
-  private readonly cdf: Float64Array;
   private readonly solved: (Uint32Array | null)[];
   private readonly byBlock = new Map<number, Set<PendingFrame>>();
   private readonly pending = new Set<PendingFrame>();
@@ -180,7 +114,6 @@ export class LTDecoder {
     this.sessionId = sessionId;
     this.totalLen = totalLen;
     this.words = Math.ceil(blockLen / 4);
-    this.cdf = solitonCdf(k);
     this.solved = new Array<Uint32Array | null>(k).fill(null);
     this.maxPendingFrames = Math.min(60_000, Math.max(64, Math.ceil(k * 1.5)));
     this.maxUniqueFrames = Math.min(200_000, Math.max(1024, k * 4));
@@ -204,7 +137,7 @@ export class LTDecoder {
     this.framesNew++;
     if (this.isComplete) return;
 
-    const idx = new Set(frameIndices(this.k, this.cdf, this.sessionId, seq));
+    const idx = new Set(frameComposition(this.k, this.sessionId, seq));
     const words = new Uint32Array(this.words);
     new Uint8Array(words.buffer).set(block.subarray(0, this.blockLen));
     for (const b of [...idx]) {
@@ -235,9 +168,7 @@ export class LTDecoder {
   }
 
   /** Peeling cascade: solve a block, reduce every frame waiting on it, repeat.
-   * Note for progress UX: this cascade back-loads — blocks solved hockey-
-   * sticks near the end while frame ARRIVAL is linear. Show frames collected,
-   * not blocks solved, or your progress bar will look stalled then teleport. */
+   * Systematic frames solve on arrival. Repair frames can still cascade. */
   private resolve(b0: number, w0: Uint32Array): void {
     const queue: [number, Uint32Array][] = [[b0, w0]];
     while (queue.length > 0) {

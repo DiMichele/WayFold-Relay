@@ -35,6 +35,10 @@ const required = [
   ["receive manifest", (file) => file === "receive/manifest.webmanifest"],
   ["pwa icon 192", (file) => file === "icons/icon-192.png"],
   ["favicon 32", (file) => file === "icons/favicon-32.png"],
+  ["browse page", (file) => file === "browse/index.html"],
+  ["proxy transport", (file) => /^assets\/proxy-transport-[^/]+\.js$/.test(file)],
+  ["bare-mux worker", (file) => file === "browse/baremux/worker.js"],
+  ["uv handler", (file) => file === "browse/uv/uv.handler.js"],
 ];
 for (const [label, predicate] of required) {
   if (!relativeFiles.some(predicate)) throw new Error(`Cannot generate service worker: missing ${label}`);

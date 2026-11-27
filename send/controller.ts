@@ -1,5 +1,5 @@
 import QRCode from "qrcode";
-import { packEnvelope, type PackedEnvelope } from "../shared/envelope.ts";
+import { fileMime, packEnvelope, type PackedEnvelope } from "../shared/envelope.ts";
 import { LTEncoder } from "../shared/fountain.ts";
 import { MAX_BLOCKS, MAX_ORIGINAL_FILE_LEN, SOFT_ORIGINAL_LIMIT } from "../shared/limits.ts";
 import {
@@ -10,9 +10,22 @@ import {
   type FrameHeader,
 } from "../shared/protocol.ts";
 import { t, onLangChange } from "../shared/i18n.ts";
+import {
+  DEFAULT_TX_FPS,
+  QR_MARGIN,
+  frameBytesForGrid,
+  gridDims,
+  gridHoldMs,
+  normalizeGrid,
+  rasterizeQr,
+} from "../shared/optical.ts";
+import { getOptFlags } from "../shared/opt-flags.ts";
+import { optTrace } from "../shared/opt-trace.ts";
+import { ensureOptHud, renderOptHud } from "../shared/opt-ui.ts";
+import { isReadFailure, readBlobBytes } from "../shared/read-blob.ts";
+import { TxPaintClock } from "../shared/tx-paint.ts";
 import { zipFiles } from "../shared/zip.ts";
 
-const MARGIN = 4;
 const LOOKAHEAD = 3;
 
 let generation = 0;
@@ -39,6 +52,11 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${Math.max(0, Math.round(n))} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
   return `${(n / 1024 / 1024).toFixed(2)} MiB`;
+}
+
+function failureText(error: unknown): string {
+  if (isReadFailure(error)) return t("send.readError");
+  return error instanceof Error ? error.message : String(error);
 }
 
 function showSendError(message: string | null): void {
@@ -171,10 +189,13 @@ function setPreparingStatus(message: string): void {
 async function loadPayload(file: File): Promise<PackedEnvelope> {
   const hit = payloadCache.get(file);
   if (hit) return hit;
-  const pending = file
-    .arrayBuffer()
-    .then((buffer) => packEnvelope(new Uint8Array(buffer), file.name || "received-file", file.type));
+  const pending = readBlobBytes(file).then((bytes) =>
+    packEnvelope(bytes, file.name || "received-file", fileMime(file.name, file.type)),
+  );
   payloadCache.set(file, pending);
+  pending.catch(() => {
+    if (payloadCache.get(file) === pending) payloadCache.delete(file);
+  });
   return pending;
 }
 
@@ -235,6 +256,13 @@ async function startStream(): Promise<void> {
     setIdleStatus();
     return;
   }
+  // Start the read before the first await. iOS drops the photo grant afterwards,
+  // and Blob.arrayBuffer() then throws "The I/O read operation failed."
+  const only = list.length === 1 ? list[0] : undefined;
+  const skipRead = !!only && (only.size === 0 || only.size > MAX_ORIGINAL_FILE_LEN);
+  if (!skipRead) {
+    for (const file of list) void readBlobBytes(file);
+  }
   showSendError(null);
   selectedCount = list.length;
   setPreparingStatus(list.length > 1 ? t("send.packing") : t("xfer.preparing"));
@@ -242,7 +270,7 @@ async function startStream(): Promise<void> {
   try {
     file = await zipFiles(list);
   } catch (error) {
-    showSendError(error instanceof Error ? error.message : String(error));
+    showSendError(failureText(error));
     setXferChrome(false);
     setStreamingUi(false);
     return;
@@ -277,18 +305,28 @@ async function startStream(): Promise<void> {
   try {
     packed = await loadPayload(file);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    showSendError(msg);
+    showSendError(failureText(error));
     setXferChrome(false);
     setStreamingUi(false);
     return;
   }
   if (gen !== generation) return;
   const payload = packed.bytes;
-  const txFps = Number(cfgFps.value);
-  const frameBytes = Number(cfgBytes.value);
+  const txFps = Number(cfgFps.value) || DEFAULT_TX_FPS;
   const ecc = cfgEcc.value as "L" | "M" | "Q" | "H";
   const displayPx = Number(cfgSize.value);
+  const gridCodes = normalizeGrid(Number((document.getElementById("cfg-grid") as HTMLSelectElement | null)?.value));
+  const singleBudget = Math.min(displayPx, 0.9 * Math.min(window.innerWidth, window.innerHeight), 360);
+  const fitW = gridCodes > 1 ? Math.min(displayPx, 0.96 * window.innerWidth) : singleBudget;
+  const fitH = gridCodes > 1 ? Math.min(displayPx, 0.8 * window.innerHeight) : singleBudget;
+  const { cols: gridCols, rows: gridRows } = gridDims(gridCodes, fitW >= fitH);
+  const frameBytes = frameBytesForGrid(
+    Number(cfgBytes.value),
+    gridCodes,
+    fitW,
+    fitH,
+    window.devicePixelRatio || 1,
+  );
 
   const sessionId = createSessionId();
   const blockLen = frameBytes - HEADER_LEN;
@@ -313,21 +351,44 @@ async function startStream(): Promise<void> {
   let version: number | undefined;
   let modules = 0;
   let scale = 1;
+  let gutter = 0;
   const staging = document.createElement("canvas");
   const queue: ImageData[] = [];
+  const cells: (ImageData | null)[] = new Array<ImageData | null>(gridCodes).fill(null);
   let nextSeq = 0;
+
+  const cellOrigin = (index: number, cell: number) => ({
+    x: (index % gridCols) * (cell + gutter),
+    y: Math.floor(index / gridCols) * (cell + gutter),
+  });
 
   const sizeCanvas = () => {
     const dpr = window.devicePixelRatio || 1;
-    const total = modules + 2 * MARGIN;
-    const cssBudget = Math.min(0.9 * Math.min(window.innerWidth, window.innerHeight), displayPx);
-    scale = Math.max(1, Math.floor((cssBudget * dpr) / total));
-    staging.width = total;
-    staging.height = total;
-    canvas.width = total * scale;
-    canvas.height = total * scale;
-    canvas.style.width = `${(total * scale) / dpr}px`;
-    canvas.style.height = `${(total * scale) / dpr}px`;
+    const cell = modules + 2 * QR_MARGIN;
+    gutter = gridCodes > 1 ? Math.max(4, Math.round(cell * 0.08)) : 0;
+    const totalW = cell * gridCols + gutter * Math.max(0, gridCols - 1);
+    const totalH = cell * gridRows + gutter * Math.max(0, gridRows - 1);
+    canvas.classList.toggle("is-grid", gridCodes > 1);
+    scale = Math.max(1, Math.floor(Math.min((fitW * dpr) / totalW, (fitH * dpr) / totalH)));
+    staging.width = totalW;
+    staging.height = totalH;
+    canvas.width = totalW * scale;
+    canvas.height = totalH * scale;
+    canvas.style.width = `${(totalW * scale) / dpr}px`;
+    canvas.style.height = `${(totalH * scale) / dpr}px`;
+    const stagingCtx = staging.getContext("2d");
+    if (!stagingCtx) return;
+    stagingCtx.fillStyle = "#ffffff";
+    stagingCtx.fillRect(0, 0, totalW, totalH);
+    cells.forEach((img, i) => {
+      if (!img) return;
+      const { x, y } = cellOrigin(i, cell);
+      stagingCtx.putImageData(img, x, y);
+    });
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(staging, 0, 0, canvas.width, canvas.height);
   };
 
   const makeFrame = (): ImageData => {
@@ -352,61 +413,83 @@ async function startStream(): Promise<void> {
         fileMiB: (packed.originalLen / 1024 / 1024).toFixed(2),
         compression,
         payloadKiB: Math.ceil(payload.length / 1024),
+        codes: gridCodes,
       });
       streamActive = true;
       setXferChrome(true);
       updateSendXferUi();
     }
-    const size = qr.modules.size;
-    const data = qr.modules.data;
-    const total = size + 2 * MARGIN;
-    const img = new ImageData(total, total);
-    const px = new Uint32Array(img.data.buffer);
-    px.fill(0xffffffff);
-    for (let y = 0; y < size; y++) {
-      const row = (y + MARGIN) * total + MARGIN;
-      const src = y * size;
-      for (let x = 0; x < size; x++) {
-        if (data[src + x]) px[row + x] = 0xff000000;
-      }
-    }
-    return img;
+    return rasterizeQr(qr.modules.size, qr.modules.data, QR_MARGIN);
   };
 
-  const pump = () => {
-    if (gen !== generation) return;
+  const lookahead = LOOKAHEAD * gridCodes;
+  let generatorFailed = false;
+  const pump = (max = lookahead) => {
+    if (generatorFailed || gen !== generation) return;
     if (paused) {
-      window.setTimeout(pump, 160);
+      window.setTimeout(() => pump(), 160);
       return;
     }
     try {
-      while (queue.length < LOOKAHEAD) queue.push(makeFrame());
+      for (let n = 0; n < max && queue.length < lookahead; n++) queue.push(makeFrame());
     } catch (err) {
+      generatorFailed = true;
       showSendError(err instanceof Error ? err.message : String(err));
-      return;
     }
-    window.setTimeout(pump, 0);
   };
   pump();
 
-  const interval = 1000 / txFps;
+  const interval = gridHoldMs(txFps, gridCodes);
   let nextAt = performance.now();
+  const paintClock = getOptFlags().perf ? new TxPaintClock(txFps) : null;
+  const hudHost = el("send-xfer");
+  if (paintClock) {
+    optTrace.reset();
+    optTrace.configuredFps = txFps;
+    ensureOptHud(hudHost);
+  }
+  const publishPaint = () => {
+    if (!paintClock) return;
+    optTrace.noteTx(paintClock.snapshot());
+    renderOptHud(hudHost);
+  };
   const tick = (now: number) => {
-    if (gen !== generation) return;
+    if (gen !== generation || generatorFailed) return;
     requestAnimationFrame(tick);
-    if (paused) return;
-    if (now < nextAt) return;
-    const img = queue.shift();
-    if (!img) {
+    paintClock?.noteFrame(now);
+    if (paused || now < nextAt) return;
+    if (modules === 0 || queue.length < gridCodes) {
+      paintClock?.noteStarved();
+      publishPaint();
+      pump(gridCodes);
+      nextAt = now + Math.min(interval, 16);
+      return;
+    }
+    const cell = modules + 2 * QR_MARGIN;
+    const stagingCtx = staging.getContext("2d");
+    const ctx = canvas.getContext("2d");
+    if (!stagingCtx || !ctx) {
       nextAt = now + interval;
       return;
     }
-    staging.getContext("2d")!.putImageData(img, 0, 0);
-    const ctx = canvas.getContext("2d")!;
+    for (let i = 0; i < gridCodes; i++) {
+      const img = queue.shift();
+      if (!img) break;
+      cells[i] = img;
+      const { x, y } = cellOrigin(i, cell);
+      stagingCtx.putImageData(img, x, y);
+    }
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(staging, 0, 0, canvas.width, canvas.height);
+    pump(gridCodes);
     nextAt += interval;
-    if (now - nextAt > 3 * interval) nextAt = now + interval;
+    let skipped = 0;
+    if (now - nextAt > interval) {
+      skipped = Math.floor((now - nextAt) / interval);
+      nextAt = now + interval;
+    }
+    paintClock?.noteSwap(now, skipped);
+    publishPaint();
   };
   requestAnimationFrame(tick);
 }
@@ -447,13 +530,60 @@ function wireControls(): void {
   el<HTMLButtonElement>("send-stop")?.addEventListener("click", () => cancelStream());
 }
 
+function syncLayoutButtons(): void {
+  const value = (document.getElementById("cfg-grid") as HTMLSelectElement | null)?.value ?? "1";
+  document.querySelectorAll<HTMLButtonElement>("[data-layout-grid]").forEach((btn) => {
+    const on = btn.dataset.layoutGrid === value;
+    btn.classList.toggle("is-on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function wireLayout(): void {
+  const select = document.getElementById("cfg-grid") as HTMLSelectElement | null;
+  document.querySelectorAll<HTMLButtonElement>("[data-layout-grid]").forEach((btn) => {
+    if (btn.dataset.wired === "1") return;
+    btn.dataset.wired = "1";
+    btn.addEventListener("click", () => {
+      if (!select) return;
+      select.value = btn.dataset.layoutGrid ?? "1";
+      syncLayoutButtons();
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  });
+  syncLayoutButtons();
+}
+
+const SEND_FPS_KEY = "wf-send-fps";
+
+function restoreSendFps(): void {
+  const select = el<HTMLSelectElement>("cfg-fps");
+  if (!select || select.dataset.fpsReady === "1") return;
+  select.dataset.fpsReady = "1";
+  try {
+    const saved = localStorage.getItem(SEND_FPS_KEY);
+    if (saved && [...select.options].some((option) => option.value === saved)) select.value = saved;
+  } catch {
+    /* ignore */
+  }
+  select.addEventListener("change", () => {
+    try {
+      localStorage.setItem(SEND_FPS_KEY, select.value);
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
 export function mountSend(): void {
-  const controls = ["cfg-payload", "cfg-fps", "cfg-bytes", "cfg-ecc", "cfg-size"];
+  restoreSendFps();
+  const controls = ["cfg-payload", "cfg-fps", "cfg-bytes", "cfg-ecc", "cfg-size", "cfg-grid"];
   for (const id of controls) {
     document.getElementById(id)?.addEventListener("change", onChange);
   }
   wireDropZone();
   wireControls();
+  wireLayout();
   if (!langWired) {
     langWired = true;
     onLangChange(() => {
@@ -492,7 +622,7 @@ export function unmountSend(): void {
     return;
   }
   generation++;
-  const controls = ["cfg-payload", "cfg-fps", "cfg-bytes", "cfg-ecc", "cfg-size"];
+  const controls = ["cfg-payload", "cfg-fps", "cfg-bytes", "cfg-ecc", "cfg-size", "cfg-grid"];
   for (const id of controls) {
     document.getElementById(id)?.removeEventListener("change", onChange);
   }

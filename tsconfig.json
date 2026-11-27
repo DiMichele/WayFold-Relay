@@ -13,5 +13,5 @@
     "skipLibCheck": true,
     "types": ["vite/client"]
   },
-  "include": ["shared", "send", "receive"]
+  "include": ["shared", "send", "receive", "diode", "modem", "app", "net", "browse"]
 }
